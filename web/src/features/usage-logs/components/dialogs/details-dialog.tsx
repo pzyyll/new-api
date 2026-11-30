@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 /*
 Copyright (C) 2023-2026 QuantumNous
@@ -51,8 +52,13 @@ import {
   LogIn,
   Workflow,
 } from 'lucide-react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  CodeBlock,
+  CodeBlockCopyButton,
+} from '@/components/ai-elements/code-block'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -73,6 +79,7 @@ import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { getLogRequestDetail } from '../../api'
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
@@ -525,6 +532,44 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   )
 }
 
+// Request and upstream response bodies are recorded per request id for usage
+// log details. Stream responses are newline-delimited upstream payloads, so
+// they stay plain text instead of being parsed as one JSON document.
+function RequestDetailBody(props: {
+  label: string
+  raw: string
+  invalidHint: string
+  preferRaw?: boolean
+}) {
+  const prettyJson = useMemo(() => {
+    if (props.preferRaw) return ''
+    try {
+      const parsed: unknown = JSON.parse(props.raw)
+      if (parsed === null || typeof parsed !== 'object') return ''
+      return JSON.stringify(parsed, null, 2)
+    } catch {
+      return ''
+    }
+  }, [props.preferRaw, props.raw])
+
+  return (
+    <DetailSection label={props.label}>
+      {!prettyJson && !props.preferRaw && (
+        <p className='text-muted-foreground text-[11px]'>{props.invalidHint}</p>
+      )}
+      <CodeBlock
+        className='my-0'
+        code={prettyJson || props.raw}
+        language={prettyJson ? 'json' : 'plaintext'}
+        maxExpandedLines={24}
+        title={props.label}
+      >
+        <CodeBlockCopyButton />
+      </CodeBlock>
+    </DetailSection>
+  )
+}
+
 interface DetailsDialogProps {
   log: UsageLog
   isAdmin: boolean
@@ -538,6 +583,31 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
   const typeConfig = getLogTypeConfig(props.log.type)
+
+  // Bodies are stored in files keyed by request id, so they are read only while
+  // the dialog is open. Detail logging being off is a normal answer, not an
+  // error, so a refused request must stay silent.
+  const requestId = props.log.request_id?.trim() ?? ''
+  const detailQuery = useQuery({
+    queryKey: [
+      'usage-logs',
+      'request-detail',
+      requestId,
+      props.isAdmin ? 'admin' : 'self',
+    ],
+    queryFn: () => getLogRequestDetail(requestId, props.isAdmin),
+    enabled: props.open && requestId !== '',
+    retry: false,
+    staleTime: 30_000,
+    meta: { errorToast: false },
+  })
+  const detailBodies = detailQuery.data?.success
+    ? detailQuery.data.data
+    : undefined
+  // Rows written before file storage keep their bodies in the log row.
+  const requestBody = detailBodies?.request_body || props.log.request_body
+  const responseBody = detailBodies?.response_body || props.log.response_body
+  const responseIsStream = detailBodies?.is_stream ?? props.log.is_stream
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
@@ -1417,6 +1487,33 @@ export function DetailsDialog(props: DetailsDialogProps) {
               )
             })}
           </DetailSection>
+        )}
+
+        {/* Recorded request and upstream response bodies */}
+        {detailQuery.isLoading && !requestBody && !responseBody && (
+          <p className='text-muted-foreground text-xs'>
+            {t('Loading request detail bodies...')}
+          </p>
+        )}
+        {detailQuery.isError && (
+          <p className='text-destructive text-xs'>
+            {t('Failed to load request detail bodies.')}
+          </p>
+        )}
+        {requestBody && (
+          <RequestDetailBody
+            label={t('Request JSON Body')}
+            raw={requestBody}
+            invalidHint={t('Invalid JSON; showing raw request body.')}
+          />
+        )}
+        {responseBody && (
+          <RequestDetailBody
+            label={t('Upstream Response Body')}
+            raw={responseBody}
+            invalidHint={t('Invalid JSON; showing raw response body.')}
+            preferRaw={responseIsStream === true}
+          />
         )}
 
         {/* Content */}
