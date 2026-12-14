@@ -582,7 +582,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const typeConfig = getLogTypeConfig(props.log.type)
+  const typeConfig = getLogTypeConfig(props.log.type, other)
 
   // Bodies are stored in files keyed by request id, so they are read only while
   // the dialog is open. Detail logging being off is a normal answer, not an
