@@ -28,7 +28,7 @@ func IsEmptyCompletedResponses(resp *dto.OpenAIResponsesResponse) bool {
 	if resp == nil {
 		return false
 	}
-	if !strings.EqualFold(responseStatusString(resp), "completed") {
+	if !strings.EqualFold(resp.StatusString(), "completed") {
 		return false
 	}
 	return !IsUsableResponsesOutput(resp)
@@ -63,9 +63,9 @@ func hasResponsesToolCallOutput(resp *dto.OpenAIResponsesResponse) bool {
 		if isResponsesToolOutputType(out.Type) {
 			return true
 		}
-		// Image generation is a usable Responses tool output even though it is not
-		// mapped through the chat function-call converter path.
-		if out.Type == dto.ResponsesOutputTypeImageGenerationCall {
+		// Image generation and hosted tool calls are usable Responses outputs even
+		// though they are not mapped through the chat function-call path.
+		if out.Type != "" && out.Type != responsesOutputTypeMessage && out.Type != responsesOutputTypeReasoning {
 			return true
 		}
 	}

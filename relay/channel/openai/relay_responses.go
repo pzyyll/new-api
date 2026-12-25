@@ -21,6 +21,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func decodeResponsesResponse(info *relaycommon.RelayInfo, statusCode int, body []byte, response *dto.OpenAIResponsesResponse) *types.NewAPIError {
+	if err := common.Unmarshal(body, response); err != nil {
+		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if upstream := response.GetOpenAIError(); openAIErrorUsable(upstream) {
+		return types.WithOpenAIError(*upstream, statusCode)
+	}
+	service.ObserveResponsesJSON(info, response, body)
+	return nil
+}
+
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -30,48 +41,20 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	err = common.Unmarshal(responseBody, &responsesResponse)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-	}
-	if oaiError := responsesResponse.GetOpenAIError(); openAIErrorUsable(oaiError) {
-		return nil, service.ApplySoftFailRetryPolicy(c, info, service.NormalizeSoftUpstreamError(types.WithOpenAIError(*oaiError, resp.StatusCode)))
+	if apiErr := decodeResponsesResponse(info, resp.StatusCode, responseBody, &responsesResponse); apiErr != nil {
+		return nil, service.ApplySoftFailRetryPolicy(c, info, service.NormalizeSoftUpstreamError(apiErr))
 	}
 
 	if relayconvert.IsEmptyCompletedResponses(&responsesResponse) {
 		return nil, service.ApplySoftFailRetryPolicy(c, info, service.NewEmptyCompletedError())
 	}
-
-	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	service.MarkClientPayloadWrittenContext(c, info)
 
-	// compute usage
-	usage := &dto.Usage{}
-	service.ApplyResponsesUsage(usage, responsesResponse.Usage)
-	// Count actual tool invocations from Output (not tool declarations).
-	for _, output := range responsesResponse.Output {
-		switch output.Type {
-		case dto.BuildInCallWebSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-		case dto.BuildInCallFileSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-		case dto.BuildInCallFunctionCall:
-			info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
-		}
-	}
-	info.ApplyVendorToolUsage(responseBody)
-
-	imageCounter := &relaycommon.ImageGenerationCallCounter{}
-	for i := range responsesResponse.Output {
-		imageCounter.Observe(&responsesResponse.Output[i], &i)
-	}
-	imageCounter.Commit(info)
-
-	return usage, nil
+	return info.Generation.Usage, nil
 }
 
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -99,7 +82,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if buffered.Response != nil {
 				raw = string(rewriteSGLangResponsesCreatedAt(info, []byte(raw), "response.created_at", buffered.Response.CreatedAt))
 			}
-			accumulator.Observe(&buffered, common.StringToByteSlice(raw))
 			if err := helper.ResponseChunkData(c, buffered, raw); err != nil {
 				return err
 			}
@@ -117,8 +99,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
-		var streamResponse dto.ResponsesStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		streamResponse, err := accumulator.Decode(data)
+		if err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
 			sr.Error(err)
 			return
@@ -166,8 +148,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(err)
 			return
 		}
-		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+		if err := helper.ResponseChunkData(c, *streamResponse, data); err != nil {
 			sr.Stop(err)
 			return
 		}

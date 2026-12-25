@@ -24,6 +24,7 @@ import {
   CHANNEL_TYPES,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OPEN_CODE_GO,
+  CHANNEL_TYPE_OPENCODE,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_SUB2API,
   CHANNEL_TYPE_VLLM,
@@ -62,6 +63,7 @@ export function getChannelTypeIcon(type: number): string {
     [CHANNEL_TYPE_NEW_API]: 'NewAPI', // New API
     [CHANNEL_TYPE_VLLM]: 'Vllm', // vLLM
     [CHANNEL_TYPE_SGLANG]: 'SGLang', // SGLang
+    [CHANNEL_TYPE_OPENCODE]: 'OpenCode', // OpenCode
     3: 'Azure', // Azure
 
     // Anthropic
