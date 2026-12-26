@@ -14,10 +14,10 @@ export const meta = {
   key: "exa-web-tools",
   name: "Exa web tools",
   description: {
-    en: "Web search and page fetch through Exa",
-    zh: "通过 Exa 进行网页搜索与页面抓取",
+    en: "Text web search and page fetch through Exa",
+    zh: "通过 Exa 进行文本网页搜索与页面抓取",
   },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "QuantumNous" },
   baseUrl: "https://api.exa.ai",
   relay: [
@@ -68,6 +68,9 @@ export function convertStreamEvent() {
 }
 
 function searchRequest(body) {
+  if (body.type === "text_to_image" || body.type === "image_to_image") {
+    throw new Error("Exa plugin supports text search only");
+  }
   const count = Number.isInteger(body.count) ? body.count : DEFAULT_COUNT;
   const contents = {
     highlights: true,
@@ -131,7 +134,7 @@ function searchResponse(payload, state) {
   if (results.length === 0 && payload.results.length > 0) {
     return { error: { status: 502, message: "Exa returned no valid search results" } };
   }
-  return { body: { results } };
+  return { body: { type: "text", results } };
 }
 
 function fetchResponse(payload) {

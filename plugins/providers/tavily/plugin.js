@@ -14,10 +14,10 @@ export const meta = {
   key: "tavily-web-tools",
   name: "Tavily web tools",
   description: {
-    en: "Web search and page fetch through Tavily",
-    zh: "通过 Tavily 进行网页搜索与页面抓取",
+    en: "Text web search and page fetch through Tavily",
+    zh: "通过 Tavily 进行文本网页搜索与页面抓取",
   },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "QuantumNous" },
   baseUrl: "https://api.tavily.com",
   relay: [
@@ -64,6 +64,9 @@ export function convertStreamEvent() {
 }
 
 function searchRequest(body) {
+  if (body.type === "text_to_image" || body.type === "image_to_image") {
+    throw new Error("Tavily plugin supports text search only");
+  }
   const count = Number.isInteger(body.count) ? body.count : DEFAULT_COUNT;
   const filters = queryFilters(typeof body.query === "string" ? body.query : "");
   const upstream = {
@@ -125,7 +128,7 @@ function searchResponse(payload, state) {
   if (results.length === 0 && payload.results.length > 0) {
     return { error: { status: 502, message: "Tavily returned no valid search results" } };
   }
-  return { body: { results } };
+  return { body: { type: "text", results } };
 }
 
 function fetchResponse(payload) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -204,10 +205,6 @@ const (
 	deepSeekToolsMaxCount      = 50
 	deepSeekToolsMaxURLRunes   = 8192
 	deepSeekToolsMaxImageBytes = 32 << 20
-
-	deepSeekSearchTypeText         = "text"
-	deepSeekSearchTypeTextToImage  = "text_to_image"
-	deepSeekSearchTypeImageToImage = "image_to_image"
 )
 
 func validateDeepSeekToolsBody(path string, raw []byte) error {
@@ -226,7 +223,7 @@ func validateDeepSeekToolsBody(path string, raw []byte) error {
 }
 
 func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
-	searchType := deepSeekSearchTypeText
+	searchType := constant.DeepSeekSearchTypeText
 	if _, exists := fields["type"]; exists {
 		var err error
 		searchType, err = deepSeekToolsStringField(fields, "type")
@@ -235,12 +232,12 @@ func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
 		}
 	}
 	switch searchType {
-	case deepSeekSearchTypeText, deepSeekSearchTypeTextToImage, deepSeekSearchTypeImageToImage:
+	case constant.DeepSeekSearchTypeText, constant.DeepSeekSearchTypeTextToImage, constant.DeepSeekSearchTypeImageToImage:
 	default:
 		return errors.New("type must be text, text_to_image, or image_to_image")
 	}
 
-	if _, hasQuery := fields["query"]; hasQuery || searchType != deepSeekSearchTypeImageToImage {
+	if _, hasQuery := fields["query"]; hasQuery || searchType != constant.DeepSeekSearchTypeImageToImage {
 		query, err := deepSeekToolsStringField(fields, "query")
 		if err != nil {
 			return err
@@ -254,11 +251,11 @@ func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
 	}
 
 	switch searchType {
-	case deepSeekSearchTypeTextToImage:
+	case constant.DeepSeekSearchTypeTextToImage:
 		if _, exists := fields["image"]; exists {
 			return errors.New("image is not accepted for text_to_image")
 		}
-	case deepSeekSearchTypeImageToImage:
+	case constant.DeepSeekSearchTypeImageToImage:
 		image, exists := fields["image"]
 		if !exists {
 			return errors.New("image is required")

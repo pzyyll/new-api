@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -2529,6 +2530,88 @@ func TestDeepSeekWebTools(t *testing.T) {
 		assert.Equal(t, `""`, string(otherError.Error["param"]), other.body)
 	})
 
+	// Exa and Tavily convert text searches only. Image search skips provider
+	// plugin channels and falls back to a pass-through channel without using
+	// the retry budget.
+	t.Run("ImageSearchFallback", func(t *testing.T) {
+		previousRetry, previousSameChannel := common.RetryTimes, common.SameChannelRetryTimes
+		t.Cleanup(func() { common.RetryTimes, common.SameChannelRetryTimes = previousRetry, previousSameChannel })
+		common.RetryTimes, common.SameChannelRetryTimes = 0, 0
+
+		harness := newRelayHarness(t)
+		registerRelayPlugin(t, readProviderPlugin(t, "exa"))
+		registerRelayPlugin(t, readProviderPlugin(t, "tavily"))
+		exa := harness.deepSeekToolsChannel(constant.ChannelTypeTaskPlugin)
+		exa.SetSetting(dto.ChannelSettings{TaskPluginKey: "exa-web-tools"})
+		exa.Key, exa.Priority, exa.Name = "sk-exa", common.GetPointer(int64(30)), "exa"
+		tavily := harness.deepSeekToolsChannel(constant.ChannelTypeTaskPlugin)
+		tavily.SetSetting(dto.ChannelSettings{TaskPluginKey: "tavily-web-tools"})
+		tavily.Key, tavily.Priority, tavily.Name = "sk-tavily", common.GetPointer(int64(20)), "tavily"
+		official := harness.deepSeekToolsChannel(constant.ChannelTypeDeepSeek)
+		official.Key, official.Priority, official.Name = "sk-deepseek", common.GetPointer(int64(10)), "official"
+		harness.installChannels(t, exa, tavily, official)
+
+		const imageReply = `{"type":"text_to_image","results":[{"image":{"originurl":"https://img.example.com/poster.png","image_alt":"DeepSeek V4 poster","url":"https://example.com/image/token","thumbnail_url":"https://example.com/image/thumb"},"rerank_score":2.1,"title":"DeepSeek V4 poster","url":"https://example.com/posters/deepseek-v4","snippet":"DeepSeek V4 poster","summary":"DeepSeek V4 poster summary","content":[{"type":"text","text":"DeepSeek V4 is available."},{"type":"image","img_url":"https://img.example.com/poster.png","img_alt":"DeepSeek V4 poster"}],"site_name":null,"site_icon":null,"date":null,"authority":-1}]}`
+		harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, imageReply)
+		}
+		for name, body := range map[string]string{
+			"text_to_image":  `{"type":"text_to_image","query":"DeepSeek V4 poster","count":5}`,
+			"image_to_image": `{"type":"image_to_image","image":{"url":"https://example.com/query.png"},"count":5}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				harness.upstream.reset()
+				outcome := harness.post(t, deepSeekToolsSearchPath, body)
+				require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+				assert.JSONEq(t, imageReply, outcome.body)
+				assert.Equal(t, deepSeekToolsQuota, outcome.quota)
+				requests := harness.upstream.captured()
+				require.Len(t, requests, 1)
+				assert.Equal(t, deepSeekToolsSearchPath, requests[0].URL)
+				assert.Equal(t, "Bearer sk-deepseek", requests[0].Header.Get("Authorization"))
+				assert.Empty(t, requests[0].Header.Get("x-api-key"), "the Exa channel is skipped")
+				assert.Equal(t, body, requests[0].Body, "the image search body reaches DeepSeek unchanged")
+			})
+		}
+
+		// Without a pass-through channel an image search fails before any
+		// vendor request instead of being converted into a text search.
+		harness.installChannels(t, exa, tavily)
+		harness.upstream.reset()
+		outcome := harness.post(t, deepSeekToolsSearchPath, `{"type":"text_to_image","query":"DeepSeek V4 poster"}`)
+		assert.Equal(t, http.StatusServiceUnavailable, outcome.status, outcome.body)
+		assert.Empty(t, harness.upstream.captured())
+		assert.Zero(t, outcome.quota)
+
+		// Text search still uses the higher-priority provider plugin.
+		harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"results":[{"title":"DeepSeek","url":"https://www.deepseek.com/","summary":"summary","highlights":["snippet"],"score":0.9}]}`)
+		}
+		harness.upstream.reset()
+		outcome = harness.post(t, deepSeekToolsSearchPath, `{"query":"deepseek"}`)
+		require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+		assert.Equal(t, deepSeekToolsQuota, outcome.quota)
+		requests := harness.upstream.captured()
+		require.Len(t, requests, 1)
+		assert.Equal(t, "/search", requests[0].URL)
+		assert.Equal(t, "sk-exa", requests[0].Header.Get("x-api-key"))
+
+		// The plugins also refuse image search if a host ever calls them directly.
+		for _, key := range []string{"exa-web-tools", "tavily-web-tools"} {
+			plugin, ok := jsplugin.DefaultRegistry.Get(key)
+			require.True(t, ok)
+			_, err := plugin.CallConvertRequest(context.Background(), jsplugin.HookContext{Path: deepSeekToolsSearchPath}, jsplugin.ConvertInput{
+				Path:  deepSeekToolsSearchPath,
+				Model: constant.DeepSeekSearchModel,
+				Body:  []byte(`{"type":"image_to_image","image":{"url":"https://example.com/query.png"}}`),
+			})
+			require.Error(t, err, key)
+			assert.Contains(t, err.Error(), "text search only", key)
+		}
+	})
+
 	t.Run("ExaSearch", func(t *testing.T) {
 		harness := newToolsHarness(t, "exa-web-tools", "exa")
 		const vendorReply = `{"requestId":"req_exa","results":[
@@ -2536,7 +2619,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			{"id":"https://chat.deepseek.com/","title":"DeepSeek Chat","url":"https://chat.deepseek.com/","score":0.5,"summary":"Chat with DeepSeek","highlights":[]},
 			{"id":"bad","title":"Broken","url":"not a url","score":2}]}`
 		const summaries = `"contents":{"highlights":true,"summary":true}`
-		const bothResults = `{"results":[
+		const bothResults = `{"type":"text","results":[
 					{"rerank_score":2.73,"title":"DeepSeek","url":"https://www.deepseek.com/","snippet":"DeepSeek is an AI research company","summary":"DeepSeek builds AI models","content":"","site_name":null,"site_icon":"https://www.deepseek.com/favicon.ico","date":"2024-05-01T00:00:00Z","authority":-1},
 					{"rerank_score":1.5,"title":"DeepSeek Chat","url":"https://chat.deepseek.com/","snippet":"Chat with DeepSeek","summary":"Chat with DeepSeek","content":"","site_name":null,"site_icon":null,"date":null,"authority":-1}]}`
 		for name, tc := range map[string]struct {
@@ -2552,7 +2635,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			"count, content and ori_question": {
 				body: `{"query":"deepseek 深度求索","count":1,"ori_question":"如何评价 DeepSeek","need_content":true}`, reply: vendorReply,
 				wantUpstream: `{"query":"deepseek 深度求索","numResults":1,"contents":{"highlights":true,"summary":{"query":"如何评价 DeepSeek"},"text":{"maxCharacters":10000}}}`,
-				wantClient: `{"results":[
+				wantClient: `{"type":"text","results":[
 					{"rerank_score":2.73,"title":"DeepSeek","url":"https://www.deepseek.com/","snippet":"DeepSeek is an AI research company","summary":"DeepSeek builds AI models","content":"# DeepSeek\nDeepSeek builds models.","site_name":null,"site_icon":"https://www.deepseek.com/favicon.ico","date":"2024-05-01T00:00:00Z","authority":-1}]}`,
 				wantQuota: deepSeekToolsQuota,
 			},
@@ -2583,7 +2666,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			"empty results": {
 				body: `{"query":"site:none.invalid deepseek"}`, reply: `{"requestId":"req_exa","results":[]}`,
 				wantUpstream: `{"query":"deepseek","numResults":10,` + summaries + `,"includeDomains":["none.invalid"]}`,
-				wantClient:   `{"results":[]}`,
+				wantClient:   `{"type":"text","results":[]}`,
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -2737,7 +2820,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			{"title":"DeepSeek","url":"https://www.deepseek.com/","content":"DeepSeek is an AI company.","score":0.87,"raw_content":"# DeepSeek full page","published_date":"Wed, 01 May 2024 00:00:00 GMT","favicon":"https://www.deepseek.com/favicon.ico"},
 			{"title":"Broken","url":"not a url","content":"x","score":0.1},
 			{"title":"DeepSeek Chat","url":"https://chat.deepseek.com/","content":"Chat with DeepSeek","score":0.5}],"response_time":0.31}`
-		const bothResults = `{"results":[
+		const bothResults = `{"type":"text","results":[
 			{"rerank_score":2.61,"title":"DeepSeek","url":"https://www.deepseek.com/","snippet":"DeepSeek is an AI company.","summary":"DeepSeek is an AI company.","content":"","site_name":null,"site_icon":"https://www.deepseek.com/favicon.ico","date":"2024-05-01T00:00:00Z","authority":-1},
 			{"rerank_score":1.5,"title":"DeepSeek Chat","url":"https://chat.deepseek.com/","snippet":"Chat with DeepSeek","summary":"Chat with DeepSeek","content":"","site_name":null,"site_icon":null,"date":null,"authority":-1}]}`
 		longContent, longSnippet := strings.Repeat("t", 250), strings.Repeat("t", 200)
@@ -2754,7 +2837,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			"count 50 is capped and content is read": {
 				body: `{"query":"deepseek","count":50,"need_content":true}`, reply: vendorReply,
 				wantUpstream: `{"query":"deepseek","max_results":20,"include_raw_content":"markdown","include_favicon":true,"include_published_date":true}`,
-				wantClient: `{"results":[
+				wantClient: `{"type":"text","results":[
 					{"rerank_score":2.61,"title":"DeepSeek","url":"https://www.deepseek.com/","snippet":"DeepSeek is an AI company.","summary":"DeepSeek is an AI company.","content":"# DeepSeek full page","site_name":null,"site_icon":"https://www.deepseek.com/favicon.ico","date":"2024-05-01T00:00:00Z","authority":-1},
 					{"rerank_score":1.5,"title":"DeepSeek Chat","url":"https://chat.deepseek.com/","snippet":"Chat with DeepSeek","summary":"Chat with DeepSeek","content":"","site_name":null,"site_icon":null,"date":null,"authority":-1}]}`,
 				wantQuota: deepSeekToolsQuota,
@@ -2769,7 +2852,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 				body:         `{"query":"deepseek"}`,
 				reply:        `{"results":[{"title":"Long","url":"https://example.com/","content":"` + longContent + `","score":0.4}]}`,
 				wantUpstream: `{"query":"deepseek","max_results":10,"include_raw_content":false,"include_favicon":true,"include_published_date":true}`,
-				wantClient:   `{"results":[{"rerank_score":1.2,"title":"Long","url":"https://example.com/","snippet":"` + longSnippet + `","summary":"` + longContent + `","content":"","site_name":null,"site_icon":null,"date":null,"authority":-1}]}`,
+				wantClient:   `{"type":"text","results":[{"rerank_score":1.2,"title":"Long","url":"https://example.com/","snippet":"` + longSnippet + `","summary":"` + longContent + `","content":"","site_name":null,"site_icon":null,"date":null,"authority":-1}]}`,
 				wantQuota:    deepSeekToolsQuota,
 			},
 			"site and date filters": {
@@ -2785,7 +2868,7 @@ func TestDeepSeekWebTools(t *testing.T) {
 			"empty results": {
 				body: `{"query":"deepseek"}`, reply: `{"query":"deepseek","results":[],"response_time":0.01}`,
 				wantUpstream: `{"query":"deepseek","max_results":10,"include_raw_content":false,"include_favicon":true,"include_published_date":true}`,
-				wantClient:   `{"results":[]}`,
+				wantClient:   `{"type":"text","results":[]}`,
 			},
 		} {
 			t.Run(name, func(t *testing.T) {

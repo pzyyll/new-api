@@ -300,11 +300,18 @@ func TestTokenModelLimitAllowsLegacyAliasAndModifierVariant(t *testing.T) {
 // would price the call at zero tokens.
 func TestGetModelRequestAssignsDeepSeekToolRoutingNames(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, tc := range []struct{ path, body, want string }{
-		{"/v1/tools/search", `{"query":"deepseek","count":3}`, constant.DeepSeekSearchModel},
-		{"/v1/tools/fetch", `{"url":"https://example.com/"}`, constant.DeepSeekFetchModel},
-		{"/v1/tools/search", `{"query":"deepseek","model":"deepseek-flash"}`, constant.DeepSeekSearchModel},
-		{"/v1/tools/fetch", `{"url":"https://example.com/","model":"deepseek-v4-pro"}`, constant.DeepSeekFetchModel},
+	for _, tc := range []struct {
+		path, body, want string
+		wantImageSearch  bool
+	}{
+		{"/v1/tools/search", `{"query":"deepseek","count":3}`, constant.DeepSeekSearchModel, false},
+		{"/v1/tools/fetch", `{"url":"https://example.com/"}`, constant.DeepSeekFetchModel, false},
+		{"/v1/tools/search", `{"query":"deepseek","model":"deepseek-flash"}`, constant.DeepSeekSearchModel, false},
+		{"/v1/tools/fetch", `{"url":"https://example.com/","model":"deepseek-v4-pro"}`, constant.DeepSeekFetchModel, false},
+		{"/v1/tools/search", `{"type":"text","query":"deepseek"}`, constant.DeepSeekSearchModel, false},
+		{"/v1/tools/search", `{"type":"text_to_image","query":"poster"}`, constant.DeepSeekSearchModel, true},
+		{"/v1/tools/search", `{"type":"image_to_image","image":{"url":"https://example.com/query.png"}}`, constant.DeepSeekSearchModel, true},
+		{"/v1/tools/search", `{"type":"unknown","query":"deepseek"}`, constant.DeepSeekSearchModel, false},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
@@ -313,6 +320,7 @@ func TestGetModelRequestAssignsDeepSeekToolRoutingNames(t *testing.T) {
 		require.NoError(t, err, tc.body)
 		assert.True(t, shouldSelectChannel, tc.body)
 		assert.Equal(t, tc.want, modelRequest.Model, tc.body)
+		assert.Equal(t, tc.wantImageSearch, modelRequest.DeepSeekImageSearch, tc.body)
 	}
 }
 

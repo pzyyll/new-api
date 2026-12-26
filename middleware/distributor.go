@@ -31,6 +31,9 @@ import (
 type ModelRequest struct {
 	Model string `json:"model"`
 	Group string `json:"group,omitempty"`
+	// DeepSeekImageSearch reports that /v1/tools/search asks for an image
+	// search, whose provider plugin channels are text-only.
+	DeepSeekImageSearch bool `json:"-"`
 }
 
 func Distribute() func(c *gin.Context) {
@@ -52,6 +55,9 @@ func Distribute() func(c *gin.Context) {
 		if err != nil {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		if modelRequest.DeepSeekImageSearch {
+			constraints.AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterDeepSeekImageSearch})
 		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
@@ -124,7 +130,9 @@ func Distribute() func(c *gin.Context) {
 					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				}
 				message := selectErr.Message
-				if selectErr.NoAvailableChannel {
+				if modelRequest.DeepSeekImageSearch && (selectErr.NoAvailableChannel || selectErr.FilterKind == taskdto.FilterDeepSeekImageSearch) {
+					message = i18n.T(c, i18n.MsgDistributorNoAvailableImageSearchChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model})
+				} else if selectErr.NoAvailableChannel {
 					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model, selectErr.MessageID)
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
@@ -440,8 +448,16 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		modelRequest.Model = constant.DeepSeekFetchModel
 	}
 	if modelRequest.Model != "" {
-		if _, bodyErr := common.GetBodyStorage(c); bodyErr != nil {
+		storage, bodyErr := common.GetBodyStorage(c)
+		if bodyErr != nil {
 			return nil, false, bodyErr
+		}
+		if c.Request.URL.Path == "/v1/tools/search" {
+			if values, readErr := common.ReadBodyJSONFields(storage, "type"); readErr == nil && len(values) > 0 {
+				if searchType, typeErr := getJSONStringValue(values[0], "type"); typeErr == nil && constant.IsDeepSeekImageSearchType(searchType) {
+					modelRequest.DeepSeekImageSearch = true
+				}
+			}
 		}
 		return &modelRequest, shouldSelectChannel, nil
 	}

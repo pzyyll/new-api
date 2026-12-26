@@ -27,3 +27,15 @@ const (
 	DeepSeekSearchModel = "deepseek-search"
 	DeepSeekFetchModel  = "deepseek-fetch"
 )
+
+// Search types DeepSeek documents for /v1/tools/search.
+const (
+	DeepSeekSearchTypeText         = "text"
+	DeepSeekSearchTypeTextToImage  = "text_to_image"
+	DeepSeekSearchTypeImageToImage = "image_to_image"
+)
+
+// IsDeepSeekImageSearchType reports whether a Search request asks for images.
+func IsDeepSeekImageSearchType(searchType string) bool {
+	return searchType == DeepSeekSearchTypeTextToImage || searchType == DeepSeekSearchTypeImageToImage
+}

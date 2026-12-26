@@ -40,6 +40,10 @@ const (
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
 	FilterResponsesWebSocket ChannelFilterKind = "responses_websocket"
+	// FilterDeepSeekImageSearch excludes provider plugin channels, whose
+	// Search converters implement text search only, so image search falls
+	// back to pass-through channels.
+	FilterDeepSeekImageSearch ChannelFilterKind = "deepseek_image_search"
 )
 
 type ChannelFilter struct {

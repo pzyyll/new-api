@@ -26,6 +26,7 @@ distributor.get_channel_failed: "Failed to get available channel for model {{.Mo
 distributor.model_not_found: "Model {{.Model}} is not configured for any group available to this request"
 distributor.no_available_channel: "No available channel for model {{.Model}} under group {{.Group}} (distributor)"
 distributor.no_available_channel_task_plugin: "No available channel for model {{.Model}} under group {{.Group}}: the model is claimed by a task plugin, which has no enabled channel serving it (distributor)"
+distributor.no_available_image_search_channel: "No available channel for DeepSeek image search under group {{.Group}} (distributor): image search requires a pass-through channel such as a DeepSeek channel; text-only provider plugins are skipped"
 distributor.invalid_request_parse_model: "unable to parse model"
 quota.user_insufficient: "Insufficient user quota, remaining quota: {{.Remaining}}"
 quota.pre_consume_insufficient: "Not enough quota to pre-consume for this request: {{.Remaining}} remaining, {{.Required}} required"

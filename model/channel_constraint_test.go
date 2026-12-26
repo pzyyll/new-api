@@ -102,6 +102,21 @@ func TestFilterCandidateIDs(t *testing.T) {
 			wantKept:  []int{900004},
 		},
 		{
+			name:      "deepseek image search drops provider plugin channels",
+			ids:       []int{900001, 900003},
+			modelName: "deepseek-search",
+			filters:   []dto.ChannelFilter{{Kind: dto.FilterDeepSeekImageSearch}},
+			wantKept:  []int{900003},
+		},
+		{
+			name:      "deepseek image search empties when only provider plugins remain",
+			ids:       []int{900001, 900002},
+			modelName: "deepseek-search",
+			filters:   []dto.ChannelFilter{{Kind: dto.FilterDeepSeekImageSearch}},
+			wantKept:  []int{},
+			wantEmpty: dto.FilterDeepSeekImageSearch,
+		},
+		{
 			name:      "empty request path is a passthrough including missing ids",
 			ids:       []int{900003, 900010, 999999},
 			modelName: "gpt-4",
@@ -216,6 +231,13 @@ func TestChannelSatisfiesFilters(t *testing.T) {
 	}})
 	assert.False(t, ok)
 	assert.Equal(t, dto.FilterRequestPath, kind)
+
+	ok, kind = ChannelSatisfiesFilters(alpha, "deepseek-search", []dto.ChannelFilter{{Kind: dto.FilterDeepSeekImageSearch}})
+	assert.False(t, ok)
+	assert.Equal(t, dto.FilterDeepSeekImageSearch, kind)
+	ok, kind = ChannelSatisfiesFilters(ordinary, "deepseek-search", []dto.ChannelFilter{{Kind: dto.FilterDeepSeekImageSearch}})
+	require.True(t, ok)
+	assert.Equal(t, dto.ChannelFilterKind(""), kind)
 }
 
 // A task plugin channel takes a Responses WebSocket session when the switch

@@ -27,6 +27,7 @@ distributor.get_channel_failed: "获取分组 {{.Group}} 下模型 {{.Model}} �
 distributor.model_not_found: "当前请求可用的分组中未配置模型 {{.Model}}"
 distributor.no_available_channel: "分组 {{.Group}} 下模型 {{.Model}} 无可用渠道（distributor）"
 distributor.no_available_channel_task_plugin: "分组 {{.Group}} 下模型 {{.Model}} 无可用渠道：该模型由任务插件认领，但当前没有启用的渠道可服务此模型（distributor）"
+distributor.no_available_image_search_channel: "分组 {{.Group}} 下没有可用于 DeepSeek 图片搜索的渠道（distributor）：图片搜索需要可透传的渠道（如 DeepSeek 官方渠道），仅支持文本搜索的提供商插件会被跳过"
 distributor.invalid_request_parse_model: "无法解析模型"
 quota.user_insufficient: "用户额度不足, 剩余额度: {{.Remaining}}"
 quota.pre_consume_insufficient: "预扣费额度失败, 用户剩余额度: {{.Remaining}}, 需要预扣费额度: {{.Required}}"
