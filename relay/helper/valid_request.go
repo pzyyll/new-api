@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -199,9 +200,14 @@ func GetAndValidateDeepSeekToolsRequest(c *gin.Context) (*dto.DeepSeekToolsReque
 // rather than clipped, because the upstream prices every call the same and
 // must see what the client asked for.
 const (
-	deepSeekToolsMaxQueryRunes = 128
+	deepSeekToolsMaxQueryRunes = 10000
 	deepSeekToolsMaxCount      = 50
 	deepSeekToolsMaxURLRunes   = 8192
+	deepSeekToolsMaxImageBytes = 32 << 20
+
+	deepSeekSearchTypeText         = "text"
+	deepSeekSearchTypeTextToImage  = "text_to_image"
+	deepSeekSearchTypeImageToImage = "image_to_image"
 )
 
 func validateDeepSeekToolsBody(path string, raw []byte) error {
@@ -220,15 +226,46 @@ func validateDeepSeekToolsBody(path string, raw []byte) error {
 }
 
 func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
-	query, err := deepSeekToolsStringField(fields, "query")
-	if err != nil {
-		return err
+	searchType := deepSeekSearchTypeText
+	if _, exists := fields["type"]; exists {
+		var err error
+		searchType, err = deepSeekToolsStringField(fields, "type")
+		if err != nil {
+			return err
+		}
 	}
-	if strings.TrimSpace(query) == "" {
-		return errors.New("query is required")
+	switch searchType {
+	case deepSeekSearchTypeText, deepSeekSearchTypeTextToImage, deepSeekSearchTypeImageToImage:
+	default:
+		return errors.New("type must be text, text_to_image, or image_to_image")
 	}
-	if utf8.RuneCountInString(query) > deepSeekToolsMaxQueryRunes {
-		return fmt.Errorf("query must be %d characters or fewer", deepSeekToolsMaxQueryRunes)
+
+	if _, hasQuery := fields["query"]; hasQuery || searchType != deepSeekSearchTypeImageToImage {
+		query, err := deepSeekToolsStringField(fields, "query")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(query) == "" {
+			return errors.New("query is required")
+		}
+		if utf8.RuneCountInString(query) > deepSeekToolsMaxQueryRunes {
+			return fmt.Errorf("query must be %d characters or fewer", deepSeekToolsMaxQueryRunes)
+		}
+	}
+
+	switch searchType {
+	case deepSeekSearchTypeTextToImage:
+		if _, exists := fields["image"]; exists {
+			return errors.New("image is not accepted for text_to_image")
+		}
+	case deepSeekSearchTypeImageToImage:
+		image, exists := fields["image"]
+		if !exists {
+			return errors.New("image is required")
+		}
+		if err := validateDeepSeekImage(image); err != nil {
+			return err
+		}
 	}
 
 	if _, exists := fields["count"]; exists {
@@ -245,7 +282,7 @@ func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
 	// an omitted one.
 	if question, exists := fields["ori_question"]; exists && string(question) != "null" {
 		var text string
-		if err = common.Unmarshal(question, &text); err != nil {
+		if err := common.Unmarshal(question, &text); err != nil {
 			return errors.New("ori_question must be a string or null")
 		}
 		if length := utf8.RuneCountInString(text); length < 1 || length > deepSeekToolsMaxQueryRunes {
@@ -253,11 +290,102 @@ func validateDeepSeekSearchBody(fields map[string]json.RawMessage) error {
 		}
 	}
 
-	if _, err = deepSeekToolsStringField(fields, "localization"); err != nil {
+	if _, err := deepSeekToolsStringField(fields, "localization"); err != nil {
 		return err
 	}
-	_, err = deepSeekToolsBoolField(fields, "need_content")
+	_, err := deepSeekToolsBoolField(fields, "need_content")
 	return err
+}
+
+func validateDeepSeekImage(raw json.RawMessage) error {
+	if common.GetJsonType(raw) != "object" {
+		return errors.New("image must be an object")
+	}
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &fields); err != nil {
+		return errors.New("image must be an object")
+	}
+	_, hasURL := fields["url"]
+	_, hasBase64 := fields["base64"]
+	if hasURL == hasBase64 {
+		return errors.New("image must contain exactly one of url and base64")
+	}
+	if hasURL {
+		target, err := deepSeekToolsStringField(fields, "url")
+		if err != nil {
+			return fmt.Errorf("image: %w", err)
+		}
+		if err = validateDeepSeekToolsURL("image.url", target); err != nil {
+			return err
+		}
+	} else {
+		encoded, err := deepSeekToolsStringField(fields, "base64")
+		if err != nil {
+			return fmt.Errorf("image: %w", err)
+		}
+		if encoded == "" {
+			return errors.New("image.base64 must not be empty")
+		}
+		if len(encoded) > base64.StdEncoding.EncodedLen(deepSeekToolsMaxImageBytes) {
+			return fmt.Errorf("image.base64 must decode to at most %d MiB", deepSeekToolsMaxImageBytes>>20)
+		}
+		decoded, err := base64.StdEncoding.ValidateString(encoded)
+		if err != nil || len(encoded) != base64.StdEncoding.EncodedLen(decoded) {
+			return errors.New("image.base64 must be standard base64")
+		}
+	}
+	if region, exists := fields["region"]; exists {
+		return validateDeepSeekImageRegion(region)
+	}
+	return nil
+}
+
+func validateDeepSeekImageRegion(raw json.RawMessage) error {
+	if common.GetJsonType(raw) != "object" {
+		return errors.New("image.region must be an object")
+	}
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &fields); err != nil {
+		return errors.New("image.region must be an object")
+	}
+	xMin, err := deepSeekToolsRegionCoord(fields, "x_min", 0)
+	if err != nil {
+		return err
+	}
+	yMin, err := deepSeekToolsRegionCoord(fields, "y_min", 0)
+	if err != nil {
+		return err
+	}
+	xMax, err := deepSeekToolsRegionCoord(fields, "x_max", 1)
+	if err != nil {
+		return err
+	}
+	yMax, err := deepSeekToolsRegionCoord(fields, "y_max", 1)
+	if err != nil {
+		return err
+	}
+	if xMax <= xMin {
+		return errors.New("image.region.x_max must be greater than x_min")
+	}
+	if yMax <= yMin {
+		return errors.New("image.region.y_max must be greater than y_min")
+	}
+	return nil
+}
+
+func deepSeekToolsRegionCoord(fields map[string]json.RawMessage, name string, fallback float64) (float64, error) {
+	raw, exists := fields[name]
+	if !exists {
+		return fallback, nil
+	}
+	var value float64
+	if common.GetJsonType(raw) == "null" || common.Unmarshal(raw, &value) != nil {
+		return 0, fmt.Errorf("image.region.%s must be a number", name)
+	}
+	if value < 0 || value > 1 {
+		return 0, fmt.Errorf("image.region.%s must be between 0 and 1", name)
+	}
+	return value, nil
 }
 
 func validateDeepSeekFetchBody(fields map[string]json.RawMessage) error {
@@ -265,16 +393,20 @@ func validateDeepSeekFetchBody(fields map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	return validateDeepSeekToolsURL("url", target)
+}
+
+func validateDeepSeekToolsURL(name, target string) error {
 	if target == "" {
-		return errors.New("url is required")
+		return fmt.Errorf("%s is required", name)
 	}
 	if utf8.RuneCountInString(target) > deepSeekToolsMaxURLRunes {
-		return fmt.Errorf("url must be %d characters or fewer", deepSeekToolsMaxURLRunes)
+		return fmt.Errorf("%s must be %d characters or fewer", name, deepSeekToolsMaxURLRunes)
 	}
 	parsed, err := url.Parse(target)
 	if err != nil || !parsed.IsAbs() || parsed.User != nil || parsed.Hostname() == "" ||
 		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return errors.New("url must be an absolute http or https URL")
+		return fmt.Errorf("%s must be an absolute http or https URL", name)
 	}
 	return nil
 }
